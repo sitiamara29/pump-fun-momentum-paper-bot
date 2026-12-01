@@ -1,4 +1,4 @@
-import { runBot, Bot, BotState, Batch, OrdersResult, TradeEventRecord, CreateEventRecord, CompleteEventRecord, LAMPORTS_PER_SOL } from './vendor/makefun-bot';
+import { runBot, Bot, BotState, Batch, OrdersResult, TradeEventRecord, CreateEventRecord, CompleteEventRecord, LAMPORTS_PER_SOL } from './vendor/makefun-bot.ts';
 
 interface MintStats {
   mint: string;
