@@ -1,11 +1,11 @@
 import { runBot } from "./vendor/makefun-bot.ts";
 
-// v11: momentum entry. Fresh pump.fun coins mostly bleed out; the few that pump show it
+// v12: momentum entry, doubled stake. Fresh pump.fun coins mostly bleed out; the few that pump show it
 // as consecutive early buys that lift the real SOL reserve fast. Enter only coins whose
 // reserve has grown sharply over their last few trades while still young, ride with a
 // wide stop and high take-profit, and keep enough round trips flowing to clear the
 // 20-coin guardrail. Deterministic: map iteration order comes from the event stream.
-const BUY_LAMPORTS = 11_000_000n;
+const BUY_LAMPORTS = 20_000_000n;
 const TARGET_ROUND_TRIPS = 45;
 const TP_RATIO = 2.2;
 const SL_RATIO = 0.95;
