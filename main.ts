@@ -1,6 +1,6 @@
 import { runBot } from "./vendor/makefun-bot.ts";
 
-// v18: momentum entry, 0.04 SOL stake, TP 2.2, longer time exit. Fresh pump.fun coins mostly bleed out; the few that pump show it
+// v19: momentum entry, 0.04 SOL stake, TP 2.2, tighter stop. Fresh pump.fun coins mostly bleed out; the few that pump show it
 // as consecutive early buys that lift the real SOL reserve fast. Enter only coins whose
 // reserve has grown sharply over their last few trades while still young, ride with a
 // wide stop and high take-profit, and keep enough round trips flowing to clear the
@@ -8,7 +8,7 @@ import { runBot } from "./vendor/makefun-bot.ts";
 const BUY_LAMPORTS = 40_000_000n;
 const TARGET_ROUND_TRIPS = 45;
 const TP_RATIO = 2.2;
-const SL_RATIO = 0.95;
+const SL_RATIO = 0.97;
 const TIME_EXIT_BATCHES = 900;
 const MAX_AGE_SLOTS = 120;
 const GROWTH = 1.25; // reserve >= 1.25x its level 3 trades ago
