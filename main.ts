@@ -10,6 +10,7 @@ class PfumpMomentumBot implements Bot {
   private mints = new Map<string, MintData>();
   private entrySlot = new Map<string, number>();
   private entryPrice = new Map<string, number>();
+  private traded = new Set<string>();
   private roundTrips = 0;
 
   onBatch(state: BotState, batch: Batch): OrdersResult {
@@ -58,13 +59,16 @@ class PfumpMomentumBot implements Bot {
       }
 
       if (exit && pos.token_amount > 0n) {
-        orders.push({
-          side: 'sell',
-          mint,
-          token_amount: pos.token_amount,
-          max_slippage_bps: 500,
-        });
-        this.roundTrips++;
+        if (!(curve && curve.complete && pos.token_amount === 0n)) {
+          orders.push({
+            side: 'sell',
+            mint,
+            token_amount: pos.token_amount,
+            max_slippage_bps: 500,
+          });
+          this.roundTrips++;
+          this.traded.add(mint);
+        }
       }
     }
 
@@ -82,6 +86,7 @@ class PfumpMomentumBot implements Bot {
         const candidates: Array<{ mint: string; score: number }> = [];
 
         for (const [mint, data] of this.mints.entries()) {
+          if (this.traded.has(mint)) continue;
           if (state.positions.has(mint)) continue;
           let pendingBuy = false;
           for (const p of state.pending.values()) {
@@ -115,6 +120,8 @@ class PfumpMomentumBot implements Bot {
         for (const cand of candidates) {
           if (orders.filter(o => o.side === 'buy').length >= availableSlots) break;
           if (state.committedPositionCount() + orders.filter(o => o.side === 'buy').length >= maxOpen) break;
+
+          if (state.maxBuyLamports(cand.mint) < 40_000_000n) continue;
 
           let quoteLamports = buySize;
           const maxBuy = state.maxBuyLamports(cand.mint);
