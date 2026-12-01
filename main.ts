@@ -1,17 +1,17 @@
 import { runBot } from "./vendor/makefun-bot.ts";
 
-// v14: momentum entry, 0.08 SOL stake. Fresh pump.fun coins mostly bleed out; the few that pump show it
+// v15: momentum entry, 0.04 SOL stake, stronger growth filter. Fresh pump.fun coins mostly bleed out; the few that pump show it
 // as consecutive early buys that lift the real SOL reserve fast. Enter only coins whose
 // reserve has grown sharply over their last few trades while still young, ride with a
 // wide stop and high take-profit, and keep enough round trips flowing to clear the
 // 20-coin guardrail. Deterministic: map iteration order comes from the event stream.
-const BUY_LAMPORTS = 80_000_000n;
+const BUY_LAMPORTS = 40_000_000n;
 const TARGET_ROUND_TRIPS = 45;
 const TP_RATIO = 2.2;
 const SL_RATIO = 0.95;
 const TIME_EXIT_BATCHES = 600;
 const MAX_AGE_SLOTS = 120;
-const GROWTH = 1.25; // reserve >= 1.25x its level 3 trades ago
+const GROWTH = 1.35; // reserve >= 1.25x its level 3 trades ago
 const HISTORY = 4;
 const DIAG_EVERY = 500;
 
