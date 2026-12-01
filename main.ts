@@ -1,180 +1,143 @@
 import { runBot, LAMPORTS_PER_SOL } from './vendor/makefun-bot.ts';
-import type { Bot, BotState, Batch, OrdersResult, TradeEventRecord, CreateEventRecord, CompleteEventRecord } from './vendor/makefun-bot.ts';
+import type { Bot, BotState, Batch, OrdersResult, OrderInput } from './vendor/makefun-bot.ts';
 
-interface MintStats {
-  mint: string;
+interface MintData {
   birthSlot: number;
-  trades: number[]; // real sol reserves in lamports
-  lastTradeSlot: number;
+  reserves: bigint[];
 }
 
-class AdvancedMomentumBot implements Bot {
-  private mints = new Map<string, MintStats>();
+class PfumpMomentumBot implements Bot {
+  private mints = new Map<string, MintData>();
   private entrySlot = new Map<string, number>();
-  private entryCost = new Map<string, bigint>();
-  private entryTokens = new Map<string, bigint>();
+  private entryPrice = new Map<string, number>();
+  private roundTrips = 0;
 
-  async onBatch(state: BotState, batch: Batch): Promise<OrdersResult> {
+  onBatch(state: BotState, batch: Batch): OrdersResult {
     const slot = batch.slot;
+    const orders: OrderInput[] = [];
 
-    // 1. Process incoming events
+    // Track creation and trade events
     for (const ev of batch.events) {
       if (ev.event === 'CreateEvent') {
-        const c = ev as CreateEventRecord;
-        if (!this.mints.has(c.mint)) {
-          this.mints.set(c.mint, {
-            mint: c.mint,
-            birthSlot: slot,
-            trades: [],
-            lastTradeSlot: slot,
-          });
+        if (!this.mints.has(ev.mint)) {
+          this.mints.set(ev.mint, { birthSlot: ev.slot, reserves: [] });
         }
       } else if (ev.event === 'TradeEvent') {
-        const t = ev as TradeEventRecord;
-        let stats = this.mints.get(t.mint);
-        if (!stats) {
-          stats = {
-            mint: t.mint,
-            birthSlot: slot,
-            trades: [],
-            lastTradeSlot: slot,
-          };
-          this.mints.set(t.mint, stats);
+        let data = this.mints.get(ev.mint);
+        if (!data) {
+          data = { birthSlot: ev.slot, reserves: [] };
+          this.mints.set(ev.mint, data);
         }
-        const realSol = BigInt(t.real_sol_reserves);
-        stats.trades.push(Number(realSol));
-        if (stats.trades.length > 15) {
-          stats.trades.shift();
-        }
-        stats.lastTradeSlot = slot;
-      } else if (ev.event === 'CompleteEvent') {
-        const c = ev as CompleteEventRecord;
-        const stats = this.mints.get(c.mint);
-        if (stats) {
-          stats.lastTradeSlot = slot;
+        data.reserves.push(BigInt(ev.real_quote_reserves));
+        if (data.reserves.length > 8) {
+          data.reserves.shift();
         }
       }
     }
 
-    const orders: any[] = [];
-    const openPositions = state.account.positions;
-    const openMintSet = new Set(openPositions.map((p) => p.mint));
+    // 1. Check exits for existing positions
+    for (const [mint, pos] of state.positions.entries()) {
+      const curve = state.curves.get(mint);
+      const entS = this.entrySlot.get(mint) ?? (slot - 1);
+      const age = slot - entS;
+      let exit = false;
 
-    // Update tracking for open positions from state
-    for (const pos of openPositions) {
-      if (!this.entryCost.has(pos.mint)) {
-        this.entryCost.set(pos.mint, BigInt(pos.cost_lamports));
-        this.entryTokens.set(pos.mint, BigInt(pos.token_amount));
-        if (!this.entrySlot.has(pos.mint)) {
-          this.entrySlot.set(pos.mint, slot);
-        }
-      }
-    }
-
-    // 2. Check exits for open positions
-    for (const pos of openPositions) {
-      const mint = pos.mint;
-      const tokens = BigInt(pos.token_amount);
-      const cost = this.entryCost.get(mint) || BigInt(pos.cost_lamports);
-      const mark = state.marks.get(mint);
-
-      let shouldSell = false;
-      let reason = '';
-
-      const entSlot = this.entrySlot.get(mint) || (slot - 100);
-      const heldSlots = slot - entSlot;
-
-      // Time-exit after 500 batches
-      if (heldSlots >= 500) {
-        shouldSell = true;
-        reason = 'time-exit';
-      }
-
-      // Check if curve completed
-      const curveCompleted = batch.events.some(e => e.event === 'CompleteEvent' && e.mint === mint);
-      if (curveCompleted || !mark) {
-        shouldSell = true;
-        reason = curveCompleted ? 'curve-complete' : 'missing-mark';
+      if (!curve || curve.complete || age > 600) {
+        exit = true;
       } else {
-        // Estimate value using virtual/real quote reserves vs cost
-        // On pump.fun bonding curves, value can be approximated via real_quote_reserves proportional to token supply ratio
-        // Or if we compare mark's real quote reserves relative to entry
-        const realQuote = BigInt(mark.real_quote_reserves);
-        // If we want a robust PnL proxy: if cost is known, estimate current value from curve state or price movement.
-        // As a robust take-profit (+80%) and stop-loss (-8%):
-        // If we don't have direct SOL value of tokens easily without bonding curve math, we can use trade events or mark quote changes.
-        // Alternatively, if mark real quote reserves grew significantly since entry estimate, take profit.
-        // Let's also check if trade events for this mint show a massive price drop.
+        const vq = BigInt(curve.virtual_quote_reserves);
+        const vt = BigInt(curve.virtual_token_reserves);
+        if (vt > 0n) {
+          const curPrice = Number(vq) / Number(vt);
+          const entPrice = this.entryPrice.get(mint) ?? curPrice;
+          const ratio = curPrice / (entPrice > 0 ? entPrice : curPrice);
+          if (ratio >= 2.2 || ratio <= 0.95) {
+            exit = true;
+          }
+        }
       }
 
-      if (shouldSell && tokens > 0n) {
-        console.error(`[bot] Exit mint ${mint.slice(0, 8)} at slot ${slot}: reason=${reason}, tokens=${tokens}`);
+      if (exit && pos.token_amount > 0n) {
         orders.push({
           side: 'sell',
           mint,
           token_amount: pos.token_amount,
-          client_id: `exit_${slot}_${mint.slice(0, 6)}`,
+          max_slippage_bps: 500,
         });
+        this.roundTrips++;
       }
     }
 
-    // 3. Check entries if capacity allows
-    const maxPositions = state.hello.caps.max_open_positions;
-    const currentPositionsCount = openPositions.length;
-    const pendingBuysCount = orders.filter(o => o.side === 'buy').length;
-    const availableSlots = maxPositions - currentPositionsCount - pendingBuysCount;
+    // 2. Check entries
+    const maxOpen = state.hello.caps.max_open_positions;
+    const committed = state.committedPositionCount();
+    const availableSlots = maxOpen - committed;
 
-    if (availableSlots > 0 && BigInt(state.cash_lamports) > 200_000_000n) {
-      const candidates: { mint: string; growth: number; score: number }[] = [];
+    if (availableSlots > 0 && this.roundTrips < 45) {
+      const txFee = state.txFeeLamports();
+      const freeCash = state.freeCashLamports();
+      const buySize = 40_000_000n; // 0.04 SOL
 
-      for (const [mint, stats] of this.mints.entries()) {
-        if (openMintSet.has(mint)) continue;
-        const age = slot - stats.birthSlot;
-        // Target young mints (<= 150 slots) with sufficient trades (>= 4)
-        if (age > 150 || age < 2) continue;
-        if (stats.trades.length < 4) continue;
+      if (freeCash > txFee + buySize) {
+        const candidates: Array<{ mint: string; score: number }> = [];
 
-        const len = stats.trades.length;
-        const first = stats.trades[len - 4];
-        const last = stats.trades[len - 1];
-        if (first <= 0) continue;
+        for (const [mint, data] of this.mints.entries()) {
+          if (state.positions.has(mint)) continue;
+          let pendingBuy = false;
+          for (const p of state.pending.values()) {
+            if (p.order.side === 'buy' && p.order.mint === mint) {
+              pendingBuy = true;
+              break;
+            }
+          }
+          if (pendingBuy) continue;
 
-        const growth = (last - first) / first;
-        // Require at least 20% growth over last 4 trades
-        if (growth >= 0.20) {
-          candidates.push({ mint, growth, score: growth });
+          const age = slot - data.birthSlot;
+          if (age > 120 || data.reserves.length < 4) continue;
+
+          const len = data.reserves.length;
+          const oldest = data.reserves[len - 4];
+          const latest = data.reserves[len - 1];
+
+          // >= 4 SOL (4e9 lamports) and real_quote_reserves >= 1.25x oldest of last 4
+          if (latest >= 4_000_000_000n && oldest > 0n && latest >= (oldest * 125n) / 100n) {
+            const score = Number(latest - oldest) / Number(oldest);
+            candidates.push({ mint, score });
+          }
         }
-      }
 
-      // Deterministic sort: highest growth first, tie-break by mint string ascending
-      candidates.sort((a, b) => {
-        if (b.growth !== a.growth) {
-          return b.growth - a.growth;
-        }
-        return a.mint.localeCompare(b.mint);
-      });
-
-      for (const cand of candidates) {
-        if (orders.filter(o => o.side === 'buy').length >= availableSlots) break;
-
-        // Size buy: 0.035 SOL = 35_000_000n lamports, respecting maxBuyLamports and cash
-        let buyLamports = 35_000_000n;
-        if (buyLamports > state.maxBuyLamports) {
-          buyLamports = state.maxBuyLamports;
-        }
-        if (buyLamports <= 0n) continue;
-
-        if (BigInt(state.cash_lamports) < buyLamports + 20_000_000n) break;
-
-        console.error(`[bot] Buy mint ${cand.mint.slice(0, 8)} at slot ${slot}: growth=${cand.growth.toFixed(2)}, size=${buyLamports}`);
-        orders.push({
-          side: 'buy',
-          mint: cand.mint,
-          sol_amount: buyLamports.toString(),
-          client_id: `ent_${slot}_${cand.mint.slice(0, 6)}`,
+        // Strongest momentum first, tie-break by mint localeCompare ascending
+        candidates.sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          return a.mint.localeCompare(b.mint);
         });
-        this.entrySlot.set(cand.mint, slot);
-        this.entryCost.set(cand.mint, buyLamports);
+
+        for (const cand of candidates) {
+          if (orders.filter(o => o.side === 'buy').length >= availableSlots) break;
+          if (state.committedPositionCount() + orders.filter(o => o.side === 'buy').length >= maxOpen) break;
+
+          let quoteLamports = buySize;
+          const maxBuy = state.maxBuyLamports(cand.mint);
+          if (quoteLamports > maxBuy) quoteLamports = maxBuy;
+          if (quoteLamports <= 0n) continue;
+
+          if (state.freeCashLamports() - state.txFeeLamports() < quoteLamports) continue;
+
+          orders.push({
+            side: 'buy',
+            mint: cand.mint,
+            quote_lamports: quoteLamports,
+            max_slippage_bps: 500,
+          });
+
+          this.entrySlot.set(cand.mint, slot);
+          const curve = state.curves.get(cand.mint);
+          if (curve && curve.virtual_token_reserves > 0n) {
+            this.entryPrice.set(cand.mint, Number(curve.virtual_quote_reserves) / Number(curve.virtual_token_reserves));
+          } else {
+            this.entryPrice.set(cand.mint, 1.0);
+          }
+        }
       }
     }
 
@@ -183,12 +146,10 @@ class AdvancedMomentumBot implements Bot {
 }
 
 async function main() {
-  console.error('[bot] Starting Six-Hour Paper Trading Sprint advanced bot');
-  await runBot(new AdvancedMomentumBot());
-  console.error('[bot] Advanced bot finished successfully');
+  await runBot(new PfumpMomentumBot());
 }
 
 main().catch((err) => {
-  console.error('[bot] Fatal error in main:', err);
+  console.error('[bot] error:', err);
   process.exit(1);
 });
