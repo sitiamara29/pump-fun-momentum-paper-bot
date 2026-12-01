@@ -9,7 +9,6 @@ interface MintData {
 class PfumpMomentumBot implements Bot {
   private mints = new Map<string, MintData>();
   private entrySlot = new Map<string, number>();
-  private entryPrice = new Map<string, number>();
   private traded = new Set<string>();
   private roundTrips = 0;
 
@@ -46,14 +45,14 @@ class PfumpMomentumBot implements Bot {
       if (!curve || curve.complete || age > 600) {
         exit = true;
       } else {
-        const vq = BigInt(curve.virtual_quote_reserves);
-        const vt = BigInt(curve.virtual_token_reserves);
-        if (vt > 0n) {
-          const curPrice = Number(vq) / Number(vt);
-          const entPrice = this.entryPrice.get(mint) ?? curPrice;
-          const ratio = curPrice / (entPrice > 0 ? entPrice : curPrice);
-          if (ratio >= 2.2 || ratio <= 0.95) {
-            exit = true;
+        if (curve && !curve.complete) {
+          const curPrice = Number(curve.virtual_quote_reserves) / Number(curve.virtual_token_reserves);
+          if (pos.token_amount > 0n) {
+            const costPerToken = Number(pos.cost_lamports) / Number(pos.token_amount);
+            const ratio = curPrice / costPerToken;
+            if (ratio >= 2.2 || ratio <= 0.95) {
+              exit = true;
+            }
           }
         }
       }
@@ -138,12 +137,6 @@ class PfumpMomentumBot implements Bot {
           });
 
           this.entrySlot.set(cand.mint, slot);
-          const curve = state.curves.get(cand.mint);
-          if (curve && curve.virtual_token_reserves > 0n) {
-            this.entryPrice.set(cand.mint, Number(curve.virtual_quote_reserves) / Number(curve.virtual_token_reserves));
-          } else {
-            this.entryPrice.set(cand.mint, 1.0);
-          }
         }
       }
     }
